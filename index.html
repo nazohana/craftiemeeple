@@ -1688,6 +1688,10 @@
     .drag-item{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
     .drag-item.lp-armed{transform:scale(.94);border-color:var(--accent);background:var(--panel);}
 
+    /* no pencil on phones: the bar keeps only the undo button */
+    #ink-bar #ink-pen, #ink-bar #ink-eraser, #ink-bar .color, #ink-bar .sep{display:none;}
+    #ink-bar{padding:4px;}
+
     /* Yours tab: 40px rows */
     #yours-list .drag-item{padding:4px 8px;gap:8px;}
     #yours-list .drag-item .swatch{width:40px;height:40px;}
@@ -7160,6 +7164,7 @@ Responde ÚNICAMENTE con JSON válido, sin texto adicional ni backticks, con est
     if(state.strokes.length!==before){ renderInk(); scheduleSave(); }
   }
   function inkShouldDraw(e){
+    if(isPhoneLayout()) return false;   // no pencil drawing on phones
     if(e.target.closest && e.target.closest('#ink-bar,#view-controls,#save-btn-group,#canvas-tabbar,#btn-play,#tag-toolbar,.modal,.popover,.canvas-snackbar,input,textarea,select,button,[contenteditable="true"],.node-handle')) return false;
     if(!document.getElementById('game-preview-view').hidden) return false;
     if(e.pointerType==='pen') return true;

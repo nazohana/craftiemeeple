@@ -1,7 +1,7 @@
 /* Board game Craft — service worker: makes the app work fully offline and update itself.
    The page (index.html) is network-first, so a new version shows up as soon as there is internet;
    everything else is cache-first with a background refresh. Bump CACHE on each release. */
-const CACHE = 'bgcraft-v6';
+const CACHE = 'bgcraft-v7';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './libs/three-bgc.min.js'];
 
 self.addEventListener('install', e=>{
