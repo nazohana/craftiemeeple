@@ -1,0 +1,26 @@
+Board game Craft — app para iPad y móvil, sin conexión, con datos en git
+
+A) PUBLICAR LA APP (una vez)
+1. En GitHub crea un repositorio para la APP (por ejemplo "board-game-craft"). Sube el contenido de esta carpeta (index.html, manifest.webmanifest, sw.js, icons/).
+2. Settings > Pages > Source: "Deploy from branch", rama main, carpeta / (root). Tu app quedará en https://TUUSUARIO.github.io/board-game-craft/
+   (las páginas de GitHub Pages son públicas: por eso aquí NO van tus datos).
+
+B) REPOSITORIO PRIVADO PARA LOS DATOS (una vez)
+1. Crea otro repositorio PRIVADO, por ejemplo "board-game-craft-data" (con un README para que exista la rama main).
+2. Settings > Developer settings > Fine-grained tokens: token solo para ese repositorio, permiso "Contents: Read and write".
+
+C) INSTALAR EN EL iPAD
+1. Abre la dirección de Pages en Safari y espera a que cargue. Compartir > "Añadir a pantalla de inicio".
+2. Abre la app instalada, pulsa el botón de GitHub de la pantalla de proyectos y pon: token, "tuusuario/board-game-craft-data" y rama main.
+3. Desde ese momento cada cambio se sube solo (aprox. 1,5 s después) y se ve el estado arriba a la izquierda: "Sincronizado con git".
+
+D) MÓVIL
+1. En el iPad: botón de GitHub > "Enlace para configurar otro dispositivo". Envíatelo a ti mismo por un canal privado.
+2. Ábrelo en Safari del móvil (la dirección de Pages con el enlace), Compartir > "Añadir a pantalla de inicio". Ya queda conectado. Borra el mensaje con el enlace (contiene el token).
+3. Los cambios se bajan solos al abrir la app, al volver a ella y cada 20 s. Sin conexión se guarda en el dispositivo y se sube al volver internet.
+   Si editas lo mismo en dos dispositivos a la vez, gana la versión más reciente y la otra se guarda como "(conflicto)".
+
+LÁPIZ: el Apple Pencil dibuja directamente sobre el lienzo (el dedo mueve el lienzo). Barra arriba a la izquierda: lápiz, goma, azul/rojo/verde/blanco/amarillo y deshacer. El ratón dibuja si activas el lápiz.
+
+Sin conexión funcionan: nodos, conexiones, post-its, dibujo, guardar/importar JSON, exportar/importar PDF.
+Necesitan internet: sincronizar con git y generar la imagen con IA.

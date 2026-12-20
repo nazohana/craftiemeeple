@@ -1,0 +1,16 @@
+{
+  "name": "Board game Craft",
+  "short_name": "BG Craft",
+  "description": "Editor visual de nodos para diseñar juegos de mesa, con funcionamiento sin conexión.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#2e2d2b",
+  "theme_color": "#4d2409",
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
