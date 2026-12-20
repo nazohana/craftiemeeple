@@ -6177,11 +6177,15 @@ ${inner}
       promptEl.value = state.gamePreviewPrompt || buildGamePreviewPrompt();
     }
     document.getElementById('game-preview-summary').innerHTML = buildGameSummaryHtml();
+    const localMode = !runningInsideClaude();
+    const promptWrap = document.getElementById('game-preview-prompt-wrap');
+    promptWrap.querySelectorAll('.game-preview-prompt-head, #game-preview-prompt').forEach(el=> el.hidden = localMode);
+    document.getElementById('btn-generate-preview-main').textContent = localMode && state.gamePreviewSvg ? 'Actualizar vista del juego' : 'Generar vista del juego';
     const staleBanner = document.getElementById('game-preview-stale-banner');
     staleBanner.hidden = !(gamePreviewStale && state.gamePreviewSvg);
     const reimagineBtn = document.getElementById('btn-reimagine-preview');
     reimagineBtn.textContent = '';
-    reimagineBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>${state.gamePreviewSvg? 'Reimaginar juego' : 'Generar y reimaginar'}`;
+    reimagineBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>${localMode ? (state.gamePreviewSvg? 'Actualizar vista' : 'Generar vista') : (state.gamePreviewSvg? 'Reimaginar juego' : 'Generar y reimaginar')}`;
   }
   document.getElementById('game-preview-prompt').addEventListener('input', (e)=>{
     e.target.dataset.userEdited = '1';
@@ -6286,8 +6290,147 @@ Instrucciones para el SVG:
 - Responde ÚNICAMENTE con el código SVG completo, empezando por "<svg" y terminando en "</svg>", sin explicación, sin backticks, sin markdown.`;
   }
 
+  /* ================= LOCAL GAME PREVIEW (no AI): draws a table mock-up from the components =================
+     Works offline and outside Claude. Each component is drawn as a recognisable shape (board, cards, dice,
+     coins, tiles, meeples, tracks, tokens), sized by its real quantity, around a central board. */
+  function previewComponentType(n){
+    const k = (n.itemKey||'').replace(/^component-/,'');
+    if(['board','card','dice','coin','tile','meeple'].includes(k)) return k;
+    const t = ((n.title||'')+' '+(n.typeLabel||'')).toLowerCase();
+    if(/tablero|board|mapa|map/.test(t)) return 'board';
+    if(/carta|card|naipe/.test(t)) return 'card';
+    if(/dado|dice|die\b/.test(t)) return 'dice';
+    if(/moneda|coin|dinero|oro|gold/.test(t)) return 'coin';
+    if(/loseta|tile|pieza|baldosa|hex/.test(t)) return 'tile';
+    if(/meeple|peón|peon|figura|ficha de jugador|worker|trabajador/.test(t)) return 'meeple';
+    if(/track|pista|marcador|contador/.test(t)) return 'track';
+    return 'token';
+  }
+  function buildLocalGamePreviewSvg(){
+    const W=900, H=640;
+    const players = Math.max(1, Math.min(8, getPlayerCount() || 2));
+    const PCOL = ['#d9453b','#4c7fd1','#e0a43e','#5c9e6a','#8a5cc2','#e07fa8','#e8e2d0','#3b3b3b'];
+    const OUT = '#4a2a10';
+    let seed = 7; const rnd = ()=>{ seed = (seed*16807) % 2147483647; return (seed-1)/2147483646; };
+    const esc = s=> String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const comps = state.nodes.filter(n=> effectiveKind(n)==='component').map(n=>({
+      node:n, type:previewComponentType(n), qty:Math.max(1, computeComponentQty(n, getPlayerCount())||1),
+      perPlayer: n.qtyMode==='player' || /individual|jugador|player|personal/i.test(n.title||''),
+      label: n.title || 'Componente'
+    }));
+    const out = [];
+    out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Vista aproximada del juego">`);
+    out.push(`<defs><linearGradient id="gpWood" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b5a2b"/><stop offset="1" stop-color="#6b4220"/></linearGradient>
+      <filter id="gpSh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#000" flood-opacity=".35"/></filter></defs>`);
+    out.push(`<rect width="${W}" height="${H}" fill="url(#gpWood)"/>`);
+    for(let i=0;i<14;i++){ const y=20+i*46+rnd()*10; out.push(`<path d="M0 ${y} C ${W*.3} ${y+rnd()*14-7}, ${W*.6} ${y+rnd()*14-7}, ${W} ${y}" stroke="#5a3418" stroke-opacity=".25" stroke-width="2" fill="none"/>`); }
+    const label = (x,y,t)=> out.push(`<text x="${x}" y="${y}" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="12" font-weight="600" fill="#fbe8a0" stroke="#3a1e08" stroke-width="3" paint-order="stroke">${esc(t.length>22? t.slice(0,21)+'…' : t)}</text>`);
+    const qtyTxt = c=> c.qty>1 ? ' ×'+c.qty : '';
+
+    // drawers: each draws inside a box (x,y,w,h)
+    const draw = {
+      board(c,x,y,w,h,main){
+        out.push(`<g filter="url(#gpSh)"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="#f1dfae" stroke="${OUT}" stroke-width="4"/>`);
+        out.push(`<rect x="${x+12}" y="${y+12}" width="${w-24}" height="${h-24}" rx="6" fill="#cfe0b0" stroke="#7a5a2a" stroke-width="2"/>`);
+        const cols = main? 6:3, rows = main? 4:2;
+        for(let i=1;i<cols;i++) out.push(`<line x1="${x+12+(w-24)*i/cols}" y1="${y+12}" x2="${x+12+(w-24)*i/cols}" y2="${y+h-12}" stroke="#7a5a2a" stroke-opacity=".35" stroke-width="1.5"/>`);
+        for(let i=1;i<rows;i++) out.push(`<line x1="${x+12}" y1="${y+12+(h-24)*i/rows}" x2="${x+w-12}" y2="${y+12+(h-24)*i/rows}" stroke="#7a5a2a" stroke-opacity=".35" stroke-width="1.5"/>`);
+        if(main){ out.push(`<circle cx="${x+w/2}" cy="${y+h/2}" r="${Math.min(w,h)*.16}" fill="#e8c76a" stroke="${OUT}" stroke-width="3"/>`); }
+        out.push(`</g>`);
+      },
+      card(c,x,y,w,h){
+        const n = Math.min(7, 2+Math.ceil(Math.log2(c.qty+1)));
+        const cw = Math.min(56, w*.45), ch = cw*1.4, cx = x+w/2, cy = y+h/2;
+        for(let i=0;i<n;i++){
+          const a = (i-(n-1)/2)*9;
+          out.push(`<g transform="rotate(${a} ${cx} ${cy+ch*.6})" filter="url(#gpSh)"><rect x="${cx-cw/2}" y="${cy-ch/2}" width="${cw}" height="${ch}" rx="5" fill="#fdf3d6" stroke="${OUT}" stroke-width="2.5"/><rect x="${cx-cw/2+5}" y="${cy-ch/2+5}" width="${cw-10}" height="${ch*.45}" rx="3" fill="${PALETTE[(i+2)%PALETTE.length]}" opacity=".8"/></g>`);
+        }
+      },
+      dice(c,x,y,w,h){
+        const n = Math.min(6, c.qty), s=30;
+        const pips = {1:[[.5,.5]],2:[[.25,.25],[.75,.75]],3:[[.25,.25],[.5,.5],[.75,.75]],4:[[.25,.25],[.75,.25],[.25,.75],[.75,.75]],5:[[.25,.25],[.75,.25],[.5,.5],[.25,.75],[.75,.75]],6:[[.25,.22],[.75,.22],[.25,.5],[.75,.5],[.25,.78],[.75,.78]]};
+        for(let i=0;i<n;i++){
+          const dx = x+w/2-((Math.min(n,3))*38)/2+ (i%3)*38, dy = y+h/2-20+Math.floor(i/3)*38, f=1+Math.floor(rnd()*6);
+          out.push(`<g transform="rotate(${rnd()*24-12} ${dx+s/2} ${dy+s/2})" filter="url(#gpSh)"><rect x="${dx}" y="${dy}" width="${s}" height="${s}" rx="6" fill="#fbfaf4" stroke="${OUT}" stroke-width="2.5"/>${pips[f].map(p=>`<circle cx="${dx+p[0]*s}" cy="${dy+p[1]*s}" r="3" fill="#3a1e08"/>`).join('')}</g>`);
+        }
+      },
+      coin(c,x,y,w,h){
+        const n = Math.min(18, Math.max(4, c.qty));
+        for(let i=0;i<n;i++){ const px=x+w/2+(rnd()-.5)*w*.6, py=y+h/2+(rnd()-.5)*h*.45;
+          out.push(`<g filter="url(#gpSh)"><circle cx="${px}" cy="${py}" r="11" fill="#e8b83a" stroke="#7a4a10" stroke-width="2.5"/><circle cx="${px}" cy="${py}" r="6" fill="none" stroke="#a8761c" stroke-width="1.5"/></g>`); }
+      },
+      tile(c,x,y,w,h){
+        const n = Math.min(9, Math.max(3, c.qty)), s=30;
+        for(let i=0;i<n;i++){ const px=x+w/2-48+(i%3)*34+(rnd()-.5)*6, py=y+h/2-34+Math.floor(i/3)*24+(rnd()-.5)*6;
+          out.push(`<rect x="${px}" y="${py}" width="${s}" height="${s*.75}" rx="3" fill="${PALETTE[(i+5)%PALETTE.length]}" stroke="${OUT}" stroke-width="2" filter="url(#gpSh)" transform="rotate(${rnd()*16-8} ${px+s/2} ${py+s/3})"/>`); }
+      },
+      meeple(c,x,y,w,h){
+        const n = Math.min(8, c.perPlayer||c.qty<players ? players : Math.min(c.qty, 8));
+        const gap = Math.min(34, (w-20)/n);
+        for(let i=0;i<n;i++){ const mx = x+w/2-(n-1)*gap/2+i*gap, my=y+h/2;
+          out.push(`<path d="M${mx} ${my-20} a7 7 0 1 1 0.1 0 M${mx-13} ${my+16} L${mx-13} ${my-2} Q${mx-14} ${my-12} ${mx} ${my-10} Q${mx+14} ${my-12} ${mx+13} ${my-2} L${mx+13} ${my+16} L${mx+4} ${my+16} L${mx} ${my+6} L${mx-4} ${my+16} Z" fill="${PCOL[i%PCOL.length]}" stroke="${OUT}" stroke-width="2.5" filter="url(#gpSh)"/>`); }
+      },
+      track(c,x,y,w,h){
+        out.push(`<rect x="${x+10}" y="${y+h/2-14}" width="${w-20}" height="28" rx="6" fill="#f1dfae" stroke="${OUT}" stroke-width="3" filter="url(#gpSh)"/>`);
+        for(let i=1;i<10;i++) out.push(`<line x1="${x+10+(w-20)*i/10}" y1="${y+h/2-14}" x2="${x+10+(w-20)*i/10}" y2="${y+h/2+14}" stroke="${OUT}" stroke-width="1.5"/>`);
+      },
+      token(c,x,y,w,h){
+        const n = Math.min(10, Math.max(3, c.qty));
+        for(let i=0;i<n;i++){ const px=x+w/2+(rnd()-.5)*w*.55, py=y+h/2+(rnd()-.5)*h*.4;
+          out.push(`<rect x="${px-10}" y="${py-10}" width="20" height="20" rx="10" fill="${PALETTE[(i+8)%PALETTE.length]}" stroke="${OUT}" stroke-width="2.5" filter="url(#gpSh)"/>`); }
+      },
+    };
+
+    // central board = first shared board; player boards = boards meant per player
+    const boards = comps.filter(c=>c.type==='board');
+    const mainBoard = boards.find(c=>!c.perPlayer) || null;
+    const playerBoards = boards.filter(c=>c!==mainBoard);
+    const others = comps.filter(c=>c.type!=='board');
+    if(mainBoard){ draw.board(mainBoard,250,150,400,280,true); label(450,450,mainBoard.label+qtyTxt(mainBoard)); }
+
+    // player areas: top and bottom strips, one small board + one meeple colour per player
+    if(playerBoards.length){
+      const pb = playerBoards[0];
+      const nTop = Math.floor(players/2), nBot = players-nTop;
+      const strip = (n, y, row)=>{ const bw = Math.min(150,(W-80)/Math.max(n,1)-16);
+        for(let i=0;i<n;i++){ const bx = W/2-(n*(bw+16))/2+i*(bw+16)+8;
+          draw.board(pb,bx,y,bw,80,false);
+          const pc = PCOL[(row? nTop+i : i)%PCOL.length];
+          out.push(`<rect x="${bx+bw-24}" y="${y+8}" width="16" height="16" rx="3" fill="${pc}" stroke="${OUT}" stroke-width="2"/>`); } };
+      strip(nTop, 22, false); strip(nBot, 538, true);
+      label(W/2, 532, pb.label+' ×'+players);
+    }
+
+    // everything else in slots on the left and right of the board
+    const slots = [];
+    const rows = others.length>6 ? 4 : 3, rowH = Math.floor(392/rows);
+    for(let i=0;i<rows;i++){ slots.push([20, 124+i*rowH, 220, rowH-8]); slots.push([660, 124+i*rowH, 220, rowH-8]); }
+    if(!playerBoards.length){ slots.push([250,22,190,110],[460,22,190,110],[250,480,190,120],[460,480,190,120]); }
+    if(!mainBoard){ slots.unshift([300,190,300,220]); }
+    others.slice(0, slots.length).forEach((c,i)=>{
+      const [x,y,w,h] = slots[i];
+      draw[c.type](c,x,y,w,h-18);
+      label(x+w/2, y+h-4, c.label+qtyTxt(c));
+    });
+    if(others.length>slots.length){ label(W-90, H-12, '+'+(others.length-slots.length)+' componentes más'); }
+    if(!comps.length){ label(W/2, H/2, 'Añade componentes para ver la mesa'); }
+    out.push(`</svg>`);
+    return out.join('');
+  }
+
+  // The AI path only works inside a Claude.ai artifact (it proxies the request without an API key).
+  function runningInsideClaude(){ return /(^|\.)claude\.ai$|claudeusercontent\.com$/.test(location.hostname); }
+
   async function generateGamePreview(){
     const content = document.getElementById('game-preview-content');
+    if(!runningInsideClaude()){
+      state.gamePreviewSvg = buildLocalGamePreviewSvg();
+      scheduleSave();
+      gamePreviewStale = false;
+      renderGamePreviewFromCache();
+      showToast('Vista del juego generada.', 'success');
+      return;
+    }
     const promptEl = document.getElementById('game-preview-prompt');
     const promptText = promptEl.value.trim() || buildGamePreviewPrompt();
     state.gamePreviewPrompt = promptText;
