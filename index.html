@@ -1354,6 +1354,11 @@
     flex:0 0 auto;
   }
   #game-preview-content svg{width:100%;height:100%;}
+  .gp3d-wrap{position:absolute;inset:0;touch-action:none;}
+  .gp3d-wrap canvas{display:block;width:100%;height:100%;}
+  .gp3d-hint{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);pointer-events:none;
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:11px;color:#f1e6c8;
+    background:rgba(20,16,12,.55);padding:4px 10px;border-radius:10px;white-space:nowrap;}
   #game-preview-empty{
     text-align:center;max-width:360px;padding:20px;
     display:flex;flex-direction:column;align-items:center;gap:14px;
@@ -6155,7 +6160,7 @@ ${inner}
     });
     document.getElementById('view-controls').style.display = isPreview? 'none':'';
     document.getElementById('btn-play').style.display = isPreview? 'none':'';
-    if(isPreview) renderGamePreviewFromCache();
+    if(isPreview) renderGamePreviewFromCache(); else disposePreview3D();
   }
   document.querySelectorAll('.canvas-tab').forEach(btn=>{
     btn.addEventListener('click', ()=> switchCanvasView(btn.dataset.view));
@@ -6164,8 +6169,17 @@ ${inner}
   function renderGamePreviewFromCache(){
     const content = document.getElementById('game-preview-content');
     const promptEl = document.getElementById('game-preview-prompt');
+    disposePreview3D();
     if(state.gamePreviewSvg){
       content.innerHTML = state.gamePreviewSvg;
+      // outside Claude the saved drawing is our own, so show it as a live 3D table (2D stays as the fallback)
+      if(!runningInsideClaude()){
+        const token = (renderGamePreviewFromCache.token = (renderGamePreviewFromCache.token||0)+1);
+        mountGamePreview3D(content).then(ok=>{
+          if(token!==renderGamePreviewFromCache.token) disposePreview3D();   // a newer render took over meanwhile
+          else if(!ok) content.innerHTML = state.gamePreviewSvg;
+        });
+      }
     } else {
       content.innerHTML = `<div id="game-preview-empty">
         <p>Genera una vista aproximada del volumen físico del juego a partir de tus componentes y mecánicas.</p>
@@ -6416,6 +6430,176 @@ Instrucciones para el SVG:
     if(!comps.length){ label(W/2, H/2, 'Añade componentes para ver la mesa'); }
     out.push(`</svg>`);
     return out.join('');
+  }
+
+  /* ================= 3D GAME PREVIEW (three.js, bundled in libs/, works offline) =================
+     Same layout as the 2D preview, built with 3D pieces you can rotate and zoom with a finger or the mouse. */
+  let preview3d = null;   // {renderer, controls, dispose}
+  function loadThree3D(){
+    if(window.BGC3D) return Promise.resolve(true);
+    if(loadThree3D.p) return loadThree3D.p;
+    loadThree3D.p = new Promise(res=>{
+      const s = document.createElement('script'); s.src = 'libs/three-bgc.min.js';
+      s.onload = ()=> res(!!window.BGC3D); s.onerror = ()=>{ loadThree3D.p = null; res(false); };
+      document.head.appendChild(s);
+    });
+    return loadThree3D.p;
+  }
+  function webglAvailable(){
+    try{ const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); }catch(e){ return false; }
+  }
+  function disposePreview3D(){
+    if(!preview3d) return;
+    try{ preview3d.dispose(); }catch(e){}
+    preview3d = null;
+  }
+  function gamePreviewLayout(){
+    // shared with the 2D drawing: positions in a 900×640 table
+    const W=900, H=640;
+    const players = Math.max(1, Math.min(8, getPlayerCount() || 2));
+    const comps = state.nodes.filter(n=> effectiveKind(n)==='component').map(n=>({
+      type:previewComponentType(n), qty:Math.max(1, computeComponentQty(n, getPlayerCount())||1),
+      perPlayer: n.qtyMode==='player' || /individual|jugador|player|personal/i.test(n.title||''),
+      label: n.title || 'Componente'
+    }));
+    const items = [];
+    const boards = comps.filter(c=>c.type==='board');
+    const mainBoard = boards.find(c=>!c.perPlayer) || null;
+    const playerBoards = boards.filter(c=>c!==mainBoard);
+    const others = comps.filter(c=>c.type!=='board');
+    if(mainBoard) items.push({c:mainBoard, type:'board', main:true, x:250,y:150,w:400,h:280, label:mainBoard.label});
+    if(playerBoards.length){
+      const pb = playerBoards[0];
+      const nTop = Math.floor(players/2), nBot = players-nTop;
+      const strip = (n, y, off)=>{ const bw = Math.min(150,(W-80)/Math.max(n,1)-16);
+        for(let i=0;i<n;i++){ const bx = W/2-(n*(bw+16))/2+i*(bw+16)+8;
+          items.push({c:pb, type:'board', main:false, player:off+i, x:bx,y,w:bw,h:80, label: i===0 && off>0 ? pb.label+' ×'+players : null}); } };
+      strip(nTop, 22, 0); strip(nBot, 538, nTop);
+    }
+    const slots = [];
+    const rows = others.length>6 ? 4 : 3, rowH = Math.floor(392/rows);
+    for(let i=0;i<rows;i++){ slots.push([20, 124+i*rowH, 220, rowH-8]); slots.push([660, 124+i*rowH, 220, rowH-8]); }
+    if(!playerBoards.length) slots.push([250,22,190,110],[460,22,190,110],[250,480,190,120],[460,480,190,120]);
+    if(!mainBoard) slots.unshift([300,190,300,220]);
+    others.slice(0, slots.length).forEach((c,i)=>{ const [x,y,w,h] = slots[i]; items.push({c, type:c.type, x,y,w,h, label:c.label+(c.qty>1? ' ×'+c.qty : '')}); });
+    return {W, H, players, items, hidden: Math.max(0, others.length-slots.length), empty: !comps.length};
+  }
+  async function mountGamePreview3D(content){
+    disposePreview3D();
+    if(!webglAvailable() || !(await loadThree3D())) return false;
+    const {THREE, OrbitControls, RoundedBoxGeometry} = window.BGC3D;
+    const L = gamePreviewLayout();
+    const PCOL = ['#d9453b','#4c7fd1','#e0a43e','#5c9e6a','#8a5cc2','#e07fa8','#e8e2d0','#3b3b3b'];
+    let seed = 11; const rnd = ()=>{ seed = (seed*16807) % 2147483647; return (seed-1)/2147483646; };
+    const S = 0.1;                         // 900×640 table → 90×64 units
+    const X = px=> (px-L.W/2)*S, Z = py=> (py-L.H/2)*S;
+
+    content.innerHTML = '';
+    const wrap = document.createElement('div'); wrap.className = 'gp3d-wrap';
+    const hint = document.createElement('div'); hint.className = 'gp3d-hint'; hint.textContent = 'Arrastra para girar · pellizca o rueda para acercar';
+    content.appendChild(wrap); content.appendChild(hint);
+    const w = content.clientWidth || 700, h = content.clientHeight || 420;
+    const renderer = new THREE.WebGLRenderer({antialias:true, preserveDrawingBuffer:true});
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio||1));
+    renderer.setSize(w, h);
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    wrap.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#1f1d1b');
+    const camera = new THREE.PerspectiveCamera(38, w/h, 1, 600);
+    camera.position.set(0, 64, 56);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0, 2); controls.enableDamping = true;
+    controls.maxPolarAngle = Math.PI*0.47; controls.minDistance = 25; controls.maxDistance = 190;
+
+    scene.add(new THREE.HemisphereLight('#fff6e0', '#3a2a1a', 1.1));
+    const sun = new THREE.DirectionalLight('#ffffff', 2.2);
+    sun.position.set(-30, 70, 35); sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(sun.shadow.camera, {left:-60, right:60, top:45, bottom:-45, near:1, far:200});
+    scene.add(sun);
+
+    const disposables = [];
+    const mat = (color, opts)=>{ const m = new THREE.MeshStandardMaterial(Object.assign({color, roughness:.75, metalness:0}, opts||{})); disposables.push(m); return m; };
+    const canvasTex = (wpx, hpx, paint)=>{ const c = document.createElement('canvas'); c.width=wpx; c.height=hpx; paint(c.getContext('2d'), wpx, hpx); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; disposables.push(t); return t; };
+    const add = (geo, m, x, y, z)=>{ disposables.push(geo); const mesh = new THREE.Mesh(geo, m); mesh.position.set(x,y,z); mesh.castShadow = true; mesh.receiveShadow = true; scene.add(mesh); return mesh; };
+
+    // table
+    const woodTex = canvasTex(1024, 730, (g,W,H)=>{ g.fillStyle='#7a4c24'; g.fillRect(0,0,W,H);
+      for(let i=0;i<70;i++){ g.strokeStyle=`rgba(${40+rnd()*30|0},${22+rnd()*15|0},8,${.15+rnd()*.2})`; g.lineWidth=1+rnd()*3; const y=rnd()*H; g.beginPath(); g.moveTo(0,y); g.bezierCurveTo(W*.3,y+rnd()*20-10,W*.7,y+rnd()*20-10,W,y+rnd()*10-5); g.stroke(); } });
+    const table = add(new THREE.BoxGeometry(100, 2, 74), [mat('#5e3a1a'),mat('#5e3a1a'),mat('#ffffff',{map:woodTex}),mat('#5e3a1a'),mat('#5e3a1a'),mat('#5e3a1a')], 0, -1, 0);
+    table.castShadow = false;
+
+    const label = (text, x, z)=>{
+      if(!text) return;
+      const t = text.length>22? text.slice(0,21)+'…' : text;
+      const tex = canvasTex(512, 96, (g,W,H)=>{ g.font='600 44px -apple-system,Segoe UI,Roboto,sans-serif'; g.textAlign='center'; g.textBaseline='middle';
+        g.lineWidth=10; g.strokeStyle='#3a1e08'; g.strokeText(t, W/2, H/2); g.fillStyle='#fbe8a0'; g.fillText(t, W/2, H/2); });
+      const m = new THREE.SpriteMaterial({map:tex, depthTest:false, transparent:true}); disposables.push(m);
+      const sp = new THREE.Sprite(m); sp.scale.set(14, 2.6, 1); sp.position.set(x, 1.2, z); sp.renderOrder = 10; scene.add(sp);
+    };
+
+    const boardTex = (main, color)=> canvasTex(512, main? 360:280, (g,W,H)=>{
+      g.fillStyle='#f1dfae'; g.fillRect(0,0,W,H);
+      g.fillStyle='#cfe0b0'; g.fillRect(18,18,W-36,H-36);
+      g.strokeStyle='rgba(122,90,42,.45)'; g.lineWidth=3;
+      const cols = main? 6:3, rows = main? 4:2;
+      for(let i=1;i<cols;i++){ g.beginPath(); g.moveTo(18+(W-36)*i/cols,18); g.lineTo(18+(W-36)*i/cols,H-18); g.stroke(); }
+      for(let i=1;i<rows;i++){ g.beginPath(); g.moveTo(18,18+(H-36)*i/rows); g.lineTo(W-18,18+(H-36)*i/rows); g.stroke(); }
+      g.strokeStyle='#4a2a10'; g.lineWidth=8; g.strokeRect(4,4,W-8,H-8);
+      if(main){ g.fillStyle='#e8c76a'; g.beginPath(); g.arc(W/2,H/2,Math.min(W,H)*.16,0,Math.PI*2); g.fill(); g.lineWidth=5; g.stroke(); }
+      if(color){ g.fillStyle=color; g.fillRect(W-70,26,40,40); g.lineWidth=4; g.strokeRect(W-70,26,40,40); }
+    });
+    const pipTex = {}; const diceFace = n=> pipTex[n] || (pipTex[n] = canvasTex(128,128,(g,W)=>{ g.fillStyle='#fbfaf4'; g.fillRect(0,0,W,W); g.fillStyle='#3a1e08';
+      const P={1:[[.5,.5]],2:[[.25,.25],[.75,.75]],3:[[.25,.25],[.5,.5],[.75,.75]],4:[[.25,.25],[.75,.25],[.25,.75],[.75,.75]],5:[[.25,.25],[.75,.25],[.5,.5],[.25,.75],[.75,.75]],6:[[.25,.22],[.75,.22],[.25,.5],[.75,.5],[.25,.78],[.75,.78]]};
+      P[n].forEach(p=>{ g.beginPath(); g.arc(p[0]*W,p[1]*W,11,0,Math.PI*2); g.fill(); }); }));
+    const meepleShape = (()=>{ const s = new THREE.Shape();
+      s.moveTo(-1.3,0); s.lineTo(-1.3,1.6); s.quadraticCurveTo(-1.4,2.6,0,2.4); s.quadraticCurveTo(1.4,2.6,1.3,1.6); s.lineTo(1.3,0); s.lineTo(.4,0); s.lineTo(0,1); s.lineTo(-.4,0); s.lineTo(-1.3,0);
+      const head = new THREE.Path(); head.absarc(0,3.1,.75,0,Math.PI*2,false); return [s, (()=>{ const hs = new THREE.Shape(); hs.absarc(0,3.1,.75,0,Math.PI*2,false); return hs; })()]; })();
+
+    const draw = {
+      board(it){ const bw = it.w*S, bh = it.h*S, t = it.main? 1.2 : .8;
+        add(new THREE.BoxGeometry(bw, t, bh), [mat('#d9c48a'),mat('#d9c48a'),mat('#ffffff',{map:boardTex(it.main, it.player!=null? PCOL[it.player%PCOL.length] : null)}),mat('#d9c48a'),mat('#d9c48a'),mat('#d9c48a')], X(it.x+it.w/2), t/2, Z(it.y+it.h/2)); },
+      card(it){ const n = Math.min(7, 2+Math.ceil(Math.log2(it.c.qty+1))), cx = X(it.x+it.w/2), cz = Z(it.y+it.h/2)-1;
+        for(let i=0;i<n;i++){ const m = add(new RoundedBoxGeometry(4.2, .12, 6, 2, .3), [mat('#fdf3d6')][0], cx+(i-(n-1)/2)*.9, .1+i*.13, cz);
+          m.rotation.y = (i-(n-1)/2)*.12; m.material = mat(i===n-1? '#fdf3d6' : PALETTE[(i+2)%PALETTE.length]); } },
+      dice(it){ const n = Math.min(6, it.c.qty), cx = X(it.x+it.w/2), cz = Z(it.y+it.h/2)-1;
+        for(let i=0;i<n;i++){ const faces = [1,6,2,5,3,4].map(f=> mat('#ffffff',{map:diceFace(f)}));
+          const d = add(new RoundedBoxGeometry(2.6,2.6,2.6,3,.45), faces, cx-((Math.min(n,3)-1)*3.4)/2+(i%3)*3.4, 1.3, cz+Math.floor(i/3)*3.4);
+          d.rotation.y = rnd()*Math.PI; } },
+      coin(it){ const n = Math.min(18, Math.max(4, it.c.qty)), cx = X(it.x+it.w/2), cz = Z(it.y+it.h/2)-1, gold = mat('#f0c040',{metalness:.25, roughness:.45});
+        for(let i=0;i<n;i++){ const stack = i%3; add(new THREE.CylinderGeometry(1.1,1.1,.3,28), gold, cx+(Math.floor(i/3)%3-1)*2.6+(rnd()-.5)*.4, .15+stack*.32, cz+(Math.floor(i/9)-.5)*2.6); } },
+      tile(it){ const n = Math.min(9, Math.max(3, it.c.qty)), cx = X(it.x+it.w/2), cz = Z(it.y+it.h/2)-1;
+        for(let i=0;i<n;i++){ const m = add(new THREE.CylinderGeometry(1.7,1.7,.45,6), mat(PALETTE[(i+5)%PALETTE.length]), cx+(i%3-1)*3.3+(Math.floor(i/3)%2)*1.6, .22, cz+(Math.floor(i/3)-.5)*2.9); m.rotation.y = Math.PI/6; } },
+      meeple(it){ const n = Math.min(8, it.c.perPlayer||it.c.qty<L.players ? L.players : Math.min(it.c.qty, 8)), cx = X(it.x+it.w/2), cz = Z(it.y+it.h/2)-1, gap = Math.min(3.2, 20/n);
+        for(let i=0;i<n;i++){ const geo = new THREE.ExtrudeGeometry(meepleShape, {depth:1, bevelEnabled:true, bevelSize:.15, bevelThickness:.15, bevelSegments:2}); geo.translate(0,0,-.5);
+          const m = add(geo, mat(PCOL[i%PCOL.length]), cx-(n-1)*gap/2+i*gap, 0, cz); m.rotation.y = (rnd()-.5)*.6; } },
+      track(it){ const cx = X(it.x+it.w/2), cz = Z(it.y+it.h/2)-1, len = (it.w-20)*S;
+        add(new THREE.BoxGeometry(len, .5, 2.8), [mat('#d9c48a'),mat('#d9c48a'),mat('#ffffff',{map:canvasTex(512,64,(g,W,H)=>{ g.fillStyle='#f1dfae'; g.fillRect(0,0,W,H); g.strokeStyle='#4a2a10'; g.lineWidth=3; for(let i=0;i<=10;i++){ g.beginPath(); g.moveTo(W*i/10,0); g.lineTo(W*i/10,H); g.stroke(); } })}),mat('#d9c48a'),mat('#d9c48a'),mat('#d9c48a')], cx, .25, cz); },
+      token(it){ const n = Math.min(10, Math.max(3, it.c.qty)), cx = X(it.x+it.w/2), cz = Z(it.y+it.h/2)-1;
+        for(let i=0;i<n;i++) add(new THREE.CylinderGeometry(1,1,.5,24), mat(PALETTE[(i+8)%PALETTE.length]), cx+(i%5-2)*2.3, .25, cz+(Math.floor(i/5)-.5)*2.4); },
+    };
+    L.items.forEach(it=>{
+      draw[it.type](it);
+      if(it.label){ const isStrip = it.type==='board' && !it.main;
+        label(it.label, X(it.x+it.w/2), isStrip? Z(it.y)-2.4 : it.main? Z(it.y+it.h)+2.5 : Z(it.y+it.h/2)+2.8); }
+    });
+    if(L.hidden) label('+'+L.hidden+' componentes más', 36, 30);
+    if(L.empty) label('Añade componentes para ver la mesa', 0, 0);
+
+    let raf = 0, alive = true;
+    const render = ()=>{ raf = 0; if(!alive) return; controls.update(); renderer.render(scene, camera); };
+    const request = ()=>{ if(!raf) raf = requestAnimationFrame(render); };
+    controls.addEventListener('change', request);
+    // damping needs a few frames after the finger lifts
+    controls.addEventListener('end', ()=>{ let k=0; const tick=()=>{ if(!alive||k++>40) return; controls.update(); renderer.render(scene,camera); requestAnimationFrame(tick); }; tick(); });
+    const ro = new ResizeObserver(()=>{ const W2 = content.clientWidth, H2 = content.clientHeight; if(!W2||!H2) return; renderer.setSize(W2,H2); camera.aspect = W2/H2; camera.updateProjectionMatrix(); request(); });
+    ro.observe(content);
+    render();
+    preview3d = { renderer, dispose(){ alive = false; ro.disconnect(); controls.dispose(); disposables.forEach(d=>d.dispose&&d.dispose()); renderer.dispose(); renderer.domElement.remove(); } };
+    return true;
   }
 
   // The AI path only works inside a Claude.ai artifact (it proxies the request without an API key).
