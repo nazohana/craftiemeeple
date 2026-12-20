@@ -1636,6 +1636,56 @@
     .node-resize-handle{opacity:.7;}
   }
 
+  /* ---------- MOBILE ONLY (phones, < 600px wide): the side column becomes a bottom sheet ----------
+     Max 40% of the screen height, search at the very top, smaller 40px option tiles.
+     Tablets (iPad is 744px+ wide) keep the side column unchanged. */
+  @media (max-width: 600px){
+    #app{flex-direction:column;}
+    #canvas-wrap{order:0;flex:1 1 auto;min-height:0;}
+    #column{
+      order:1;
+      width:100%;flex:0 0 auto;
+      max-height:40vh;max-height:40dvh;
+      border-right:none;border-top:1px solid var(--col-border);
+      border-radius:16px 16px 0 0;
+      box-shadow:0 -10px 30px rgba(0,0,0,.45);
+      padding-bottom:env(safe-area-inset-bottom);
+      overflow:hidden;
+    }
+    #column::before{
+      content:'';display:block;flex:0 0 auto;
+      order:-2;width:36px;height:4px;border-radius:2px;
+      background:var(--text-faint);opacity:.5;
+      margin:7px auto 0;
+    }
+    /* search first, then header/tabs, then the list */
+    .col-footer{order:-1;border-top:none;padding:8px 12px 4px;gap:6px;}
+    .col-search-wrap{order:-1;}
+    .col-footer .autosave-row{display:none;}
+    .col-header{padding:4px 14px 6px;border-bottom:none;}
+    .wordmark{font-size:14px;}
+    .logo-mark{width:24px;height:24px;flex:0 0 24px;}
+    .col-tabs{padding:0 12px;}
+    .col-tab{padding:6px 6px 7px;font-size:12px;}
+    .col-tab-panel{min-height:0;}
+    .col-list{padding:6px 8px 10px;}
+
+    /* General tab: compact grid of 40px tiles */
+    #mech-list{grid-template-columns:repeat(auto-fill, minmax(62px, 1fr));gap:4px;padding:6px 8px 10px;}
+    #mech-list .drag-item{gap:3px;padding:4px 2px 5px;align-items:center;}
+    #mech-list .drag-item .swatch{width:40px;height:40px;aspect-ratio:auto;font-size:20px;border-radius:8px;}
+    #mech-list .drag-item .meta .name{font-size:9.5px;line-height:1.2;}
+    .free-items-row{gap:4px;}
+    .free-items-row .drag-item{flex:1 1 0;}
+
+    .drag-item{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
+    .drag-item.lp-armed{transform:scale(.94);border-color:var(--accent);background:var(--panel);}
+
+    /* Yours tab: 40px rows */
+    #yours-list .drag-item{padding:4px 8px;gap:8px;}
+    #yours-list .drag-item .swatch{width:40px;height:40px;}
+  }
+
   /* ---------- illustrations: each icon is a complete wooden button (frame included) ----------
      Cards use that frame as their only border: the card's own box is made transparent. */
   .icon-tile{display:block;background:none;box-shadow:none;border-radius:0;}
@@ -4703,8 +4753,10 @@ ${inner}
   function initTouchDragForColumnItem(el, key){
     let dragging = false;
     let startX=0, startY=0;
+    initLongPressDragForColumnItem(el, key);
     el.addEventListener('pointerdown', (e)=>{
       if(e.pointerType!=='touch') return;
+      if(isPhoneLayout()) return;   // phones use the long-press drag below (the bottom sheet scrolls vertically)
       startX=e.clientX; startY=e.clientY;
       dragging=false;
       el.setPointerCapture(e.pointerId);
@@ -4748,6 +4800,55 @@ ${inner}
       el.addEventListener('pointerup', onUp);
       el.addEventListener('pointercancel', onCancel);
     });
+  }
+
+  /* ---- phones: the column is a bottom sheet that scrolls vertically, and dragging up to the
+     canvas looks like a scroll. So on phones an item is picked up with a short long-press
+     (~250 ms without moving), then dragged; a quick swipe still scrolls the sheet. ---- */
+  const phoneMQ = window.matchMedia('(max-width: 600px)');
+  function isPhoneLayout(){ return phoneMQ.matches; }
+  function initLongPressDragForColumnItem(el, key){
+    let timer=null, armed=false, dragging=false, sx=0, sy=0;
+    function reset(){ clearTimeout(timer); timer=null; armed=false; dragging=false; el.classList.remove('lp-armed'); touchDragGhost.classList.remove('show','over-canvas'); }
+    el.addEventListener('touchstart', (e)=>{
+      if(!isPhoneLayout() || e.touches.length!==1) return;
+      const t=e.touches[0]; sx=t.clientX; sy=t.clientY; armed=false; dragging=false;
+      clearTimeout(timer);
+      timer=setTimeout(()=>{
+        armed=true; el.classList.add('lp-armed');
+        const def = itemDef(key);
+        touchDragGhost.innerHTML = `${makeSwatchHTML(def)}<span>${escapeHtml(def.label)}</span>`;
+        touchDragGhost.style.left = sx+'px'; touchDragGhost.style.top = sy+'px';
+        touchDragGhost.classList.add('show');
+        if(navigator.vibrate) try{ navigator.vibrate(10); }catch(_){}
+      }, 250);
+    }, {passive:true});
+    el.addEventListener('touchmove', (e)=>{
+      if(!isPhoneLayout()) return;
+      const t=e.touches[0];
+      if(!armed){
+        if(Math.hypot(t.clientX-sx, t.clientY-sy)>8){ clearTimeout(timer); timer=null; }  // it's a scroll
+        return;
+      }
+      e.preventDefault();   // keep the sheet still while dragging
+      dragging=true;
+      touchDragGhost.style.left = t.clientX+'px';
+      touchDragGhost.style.top = t.clientY+'px';
+      const over = document.elementFromPoint(t.clientX, t.clientY);
+      touchDragGhost.classList.toggle('over-canvas', !!(over && over.closest('#canvas-wrap')));
+    }, {passive:false});
+    el.addEventListener('touchend', (e)=>{
+      if(!isPhoneLayout()){ return; }
+      if(armed && dragging){
+        const t=e.changedTouches[0];
+        const over = document.elementFromPoint(t.clientX, t.clientY);
+        if(over && over.closest('#canvas-wrap')) createItemAtCanvasPosition(key, t.clientX, t.clientY);
+      }
+      if(armed) e.preventDefault();   // no synthetic click after a pick-up
+      reset();
+    }, {passive:false});
+    el.addEventListener('touchcancel', reset);
+    el.addEventListener('contextmenu', (e)=>{ if(isPhoneLayout()) e.preventDefault(); });
   }
 
   /* ================= CONNECTIONS DRAWING ================= */
