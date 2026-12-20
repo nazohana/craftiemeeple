@@ -1636,6 +1636,8 @@
     .node-resize-handle{opacity:.7;}
   }
 
+  #ink-undo.undo-empty{opacity:.4;}
+
   /* ---------- MOBILE ONLY (phones, < 600px wide): the side column becomes a bottom sheet ----------
      Max 40% of the screen height, search at the very top, smaller 40px option tiles.
      Tablets (iPad is 744px+ wide) keep the side column unchanged. */
@@ -1842,7 +1844,7 @@
       <button class="color" data-c="#ffffff" title="Blanco" style="background:#ffffff"></button>
       <button class="color" data-c="#ffd84a" title="Amarillo" style="background:#ffd84a"></button>
       <span class="sep"></span>
-      <button class="tool" id="ink-undo" title="Deshacer último trazo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+      <button class="tool" id="ink-undo" title="Deshacer (⌘Z)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
     </div>
     <div id="sync-badge"></div>
     <div id="view-controls">
@@ -2429,7 +2431,41 @@ ${inner}
   let selectedTextId = null;
   let textToolActive = false;
 
-  function pushUndo(){ /* history removed by request — kept as a no-op so call sites stay untouched */ }
+  /* ================= UNDO (one history for everything: nodes, connections, texts, post-its, ink…) =================
+     Every edit calls pushUndo() right before it changes `state`; we keep a snapshot of the editable
+     parts (not pan/zoom or the generated preview image). The undo button / Cmd-Ctrl+Z restores the last one. */
+  const UNDO_LIMIT = 80;
+  const UNDO_SKIP = {pan:1, zoom:1, gamePreviewSvg:1, gamePreviewPrompt:1};
+  let undoStack = [];
+  function undoSnapshot(){ return JSON.stringify(state, (k,v)=> (UNDO_SKIP[k] ? undefined : v)); }
+  function pushUndo(){
+    const snap = undoSnapshot();
+    if(undoStack.length && undoStack[undoStack.length-1]===snap) return;
+    undoStack.push(snap);
+    if(undoStack.length>UNDO_LIMIT) undoStack.shift();
+    refreshUndoButton();
+  }
+  function clearUndo(){ undoStack = []; refreshUndoButton(); }
+  function refreshUndoButton(){
+    const b = document.getElementById('ink-undo');
+    if(b) b.classList.toggle('undo-empty', undoStack.length===0);
+  }
+  function undoLast(){
+    const cur = undoSnapshot();
+    while(undoStack.length && undoStack[undoStack.length-1]===cur) undoStack.pop();   // snapshots taken by actions that changed nothing
+    const snap = undoStack.pop();
+    refreshUndoButton();
+    if(!snap) return false;
+    const restored = JSON.parse(snap);
+    for(const k of Object.keys(UNDO_SKIP)) if(k in state) restored[k] = state[k];
+    state = migrateStateShape(restored);
+    selectedId=null; if(typeof selectedIds!=='undefined') selectedIds = new Set();
+    selectedConnectionId=null; selectedTextId=null;
+    zCounter = Math.max(1, ...state.nodes.map(n=>n.z||1), 1);
+    render(); renderColumnList(); renderInk();
+    scheduleSave();
+    return true;
+  }
 
   function hashColor(name){
     let h=0;
@@ -2800,6 +2836,7 @@ ${inner}
     if(id===currentProjectId){
       const keep = {pan: state.pan, zoom: state.zoom};
       state = migrateStateShape(JSON.parse(JSON.stringify(remote)));
+      clearUndo();
       if(keep.pan) state.pan = keep.pan;
       if(keep.zoom) state.zoom = keep.zoom;
       selectedId=null; selectedIds = new Set();
@@ -6710,6 +6747,7 @@ Responde ÚNICAMENTE con JSON válido, sin texto adicional ni backticks, con est
   }
 
   function bootProject(){
+    clearUndo();
     selectedId = null;
     renderInk();
     zCounter = Math.max(1, ...state.nodes.map(n=>n.z||1), 1);
@@ -6807,7 +6845,7 @@ Responde ÚNICAMENTE con JSON válido, sin texto adicional ni backticks, con est
     try{ canvasWrap.setPointerCapture(e.pointerId); }catch(_){}
     const erase = inkTool==='eraser' || (e.pointerType==='pen' && (e.buttons&32 || e.button===5));
     inkPointer = {id:e.pointerId, erase};
-    if(erase){ eraseAt(e.clientX, e.clientY); return; }
+    if(erase){ pushUndo(); eraseAt(e.clientX, e.clientY); return; }
     const pt = clientToCanvas(e.clientX, e.clientY);
     const w = e.pointerType==='pen' ? 3 : 3;
     inkCur = {id: uid('ink'), c: inkColor, w: w/Math.max(.6,Math.min(state.zoom,1.6)), p:[+pt.x.toFixed(1), +pt.y.toFixed(1)]};
@@ -6833,6 +6871,7 @@ Responde ÚNICAMENTE con JSON válido, sin texto adicional ni backticks, con est
     if(inkCur){
       const st = {id:inkCur.id, c:inkCur.c, w:+inkCur.w.toFixed(2), p:inkCur.p};
       inkCur.el.remove(); inkCur = null;
+      pushUndo();
       state.strokes.push(st);
       inkG.appendChild(inkPathEl(st));
       scheduleSave();
@@ -6846,7 +6885,13 @@ Responde ÚNICAMENTE con JSON válido, sin texto adicional ni backticks, con est
   document.getElementById('ink-pen').addEventListener('click', ()=>{ inkTool = inkTool==='pen' ? 'none' : 'pen'; syncInkBar(); });
   document.getElementById('ink-eraser').addEventListener('click', ()=>{ inkTool = inkTool==='eraser' ? 'none' : 'eraser'; syncInkBar(); });
   document.querySelectorAll('#ink-bar .color').forEach(b=>b.addEventListener('click', ()=>{ inkColor=b.dataset.c; if(inkTool!=='pen') inkTool='pen'; syncInkBar(); }));
-  document.getElementById('ink-undo').addEventListener('click', ()=>{ if(state.strokes.length){ state.strokes.pop(); renderInk(); scheduleSave(); } });
+  document.getElementById('ink-undo').addEventListener('click', ()=>{ if(!undoLast()) showToast('No hay nada que deshacer.', 'info', 1600); });
+  document.addEventListener('keydown', (e)=>{
+    if(!(e.metaKey||e.ctrlKey) || e.shiftKey || e.altKey || (e.key||'').toLowerCase()!=='z') return;
+    if(!currentProjectId || userIsEditing()) return;   // let text fields keep their own undo
+    if(document.querySelector('.modal-backdrop')) return;
+    e.preventDefault(); undoLast();
+  });
   syncInkBar();
 
   /* ================= CANVAS HINT SNACKBAR ================= */
