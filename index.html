@@ -1935,7 +1935,15 @@ ${inner}
   document.body.insertAdjacentHTML('afterbegin', ICON_DEFS);
   document.getElementById('logo-mark').innerHTML = `<span class="placeholder-icon-wrap icon-tile">${LOGO_BC}</span>`;
   if('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && document.querySelector('link[rel="manifest"]')){
-    window.addEventListener('load', ()=>{ navigator.serviceWorker.register('sw.js').catch(()=>{}); });
+    // Auto-update: when a new version is published, the new service worker takes over and the page reloads once.
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', ()=>{ if(hadController && !reloaded){ reloaded = true; location.reload(); } });
+    window.addEventListener('load', ()=>{
+      navigator.serviceWorker.register('sw.js', {updateViaCache:'none'}).then(reg=>{
+        document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') reg.update().catch(()=>{}); });
+      }).catch(()=>{});
+    });
   }
 
   function placeholderIconMarkup(sizeClass){
